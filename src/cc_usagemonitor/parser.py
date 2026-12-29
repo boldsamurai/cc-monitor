@@ -76,6 +76,7 @@ class UsageRecord:
     # ground-truth project path we can't reliably reconstruct from the
     # slug alone (slug encoder collapses '/', '_', '.' all to '-').
     cwd: str | None = None
+    request_id: str | None = None
 
 
 @dataclass
@@ -150,6 +151,7 @@ def parse_session_line(line: str, project_slug: str) -> UsageRecord | None:
         raw_usage=usage,
         uuid=d.get("uuid"),
         parent_uuid=d.get("parentUuid"),
+        request_id=d.get("requestId"),
         cwd=d.get("cwd"),
     )
 

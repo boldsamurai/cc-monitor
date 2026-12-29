@@ -15,6 +15,16 @@ BLOCK_DURATION = timedelta(hours=5)
 LONG_WINDOW = timedelta(days=8)  # 192h, matches Maciek-roboblog's P90 window
 
 
+def _repeat_usage(request_id: str | None, seen: set[str]) -> bool:
+    """Claude Code repeats a response's full usage on each content block."""
+    if not isinstance(request_id, str) or not request_id.strip():
+        return False
+    if request_id in seen:
+        return True
+    seen.add(request_id)
+    return False
+
+
 def _top_of_hour(ts: datetime) -> datetime:
     """Truncate a timestamp to the start of its hour.
 
@@ -139,6 +149,7 @@ class SessionState:
     # encoder collapses '/', '_', '.' all to '-'), so the real cwd is
     # the only fully reliable source.
     cwd: str | None = None
+    seen_request_ids: set[str] = field(default_factory=set, repr=False)
 
 
 @dataclass
@@ -292,9 +303,6 @@ class Aggregator:
             self.revision += 1
 
     def _ingest_usage(self, rec: UsageRecord) -> None:
-        price = self.pricing.for_model(rec.model)
-        cost = price.cost(rec.raw_usage)
-
         sess = self.sessions.get(rec.session_id)
         if sess is None:
             sess = SessionState(
@@ -315,6 +323,12 @@ class Aggregator:
             sess.cwd = rec.cwd
 
         sess.last_seen = rec.ts
+        # Even a repeated usage block can add a tool to the session detail.
+        sess.revision += 1
+        if _repeat_usage(rec.request_id, sess.seen_request_ids):
+            return
+
+        cost = self.pricing.for_model(rec.model).cost(rec.raw_usage)
         # Context % is a measure of "how full is THIS session's context
         # window". Sub-agents (is_sidechain=True) have their own
         # independent context, so mixing their values into the parent
@@ -339,8 +353,6 @@ class Aggregator:
         else:
             sess.sums_main.add(rec, cost)
         sess.by_model[rec.model or "unknown"].add(rec, cost)
-        # Per-session cache invalidator — see SessionState.revision.
-        sess.revision += 1
 
         self._update_long_window(rec, cost)
         self._update_recent(rec, cost)
@@ -845,6 +857,7 @@ class Aggregator:
             files_to_read.extend(sorted(subagent_dir.glob("*.jsonl")))
 
         turns: list[tuple[datetime, UsageRecord, float]] = []
+        seen_request_ids: set[str] = set()
         for f in files_to_read:
             try:
                 text = f.read_text(encoding="utf-8")
@@ -852,7 +865,7 @@ class Aggregator:
                 continue
             for line in text.splitlines():
                 rec = parse_session_line(line, sess.project_slug)
-                if rec is None:
+                if rec is None or _repeat_usage(rec.request_id, seen_request_ids):
                     continue
                 cost = self.pricing.for_model(rec.model).cost(rec.raw_usage)
                 ts = rec.ts if rec.ts.tzinfo else rec.ts.replace(tzinfo=timezone.utc)
