@@ -31,7 +31,8 @@ log = get_logger(__name__)
 
 # Bump on incompatible changes to Aggregator / Tailer state shape. Old
 # snapshots that don't match are dropped silently.
-SCHEMA_VERSION = 1
+# Replay old snapshots whose totals already include repeated content blocks.
+SCHEMA_VERSION = 2
 
 
 def _state_path() -> Path:
